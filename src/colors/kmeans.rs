@@ -15,12 +15,12 @@ where
 {
     #[allow(clippy::cast_possible_truncation)]
     fn get_closest_centroid(lab: &[Lab<Wp, T>], centroids: &[Lab<Wp, T>], indices: &mut Vec<u8>) {
+        indices.reserve(lab.len());
         for color in lab.iter() {
             let mut index = 0;
-            let mut diff;
             let mut min = f32::MAX;
             for (idx, cent) in centroids.iter().enumerate() {
-                diff = Self::difference(color, cent);
+                let diff = Self::difference(color, cent);
                 if diff < min {
                     min = diff;
                     index = idx;
@@ -37,15 +37,16 @@ where
         centroids: &mut [Lab<Wp, T>],
         indices: &[u8],
     ) {
-        for (idx, cent) in centroids.iter_mut().enumerate() {
-            let mut temp = Lab::<Wp, T>::default();
-            let mut counter: u64 = 0;
-            for (&jdx, &color) in indices.iter().zip(buf) {
-                if jdx as usize == idx {
-                    temp += color;
-                    counter += 1;
-                }
+        let mut acc = vec![(Lab::<Wp, T>::default(), 0u64); centroids.len()];
+
+        for (&jdx, &color) in indices.iter().zip(buf) {
+            if let Some((sum, count)) = acc.get_mut(jdx as usize) {
+                *sum += color;
+                *count += 1;
             }
+        }
+
+        for (cent, (temp, counter)) in centroids.iter_mut().zip(acc) {
             if counter != 0 {
                 *cent = temp / T::from_f64(counter as f64).unwrap();
             } else {
@@ -60,7 +61,7 @@ where
             temp += c0 - c1;
         }
 
-        ((temp.l).powi(2) + (temp.a).powi(2) + (temp.b).powi(2))
+        (temp.l * temp.l + temp.a * temp.a + temp.b * temp.b)
             .to_f32()
             .unwrap_or(f32::MAX)
     }
@@ -78,7 +79,7 @@ where
     fn difference(c1: &Lab<Wp, T>, c2: &Lab<Wp, T>) -> f32 {
         let temp = *c1 - *c2;
 
-        ((temp.l).powi(2) + (temp.a).powi(2) + (temp.b).powi(2))
+        (temp.l * temp.l + temp.a * temp.a + temp.b * temp.b)
             .to_f32()
             .unwrap_or(f32::MAX)
     }
@@ -92,12 +93,12 @@ where
 {
     #[allow(clippy::cast_possible_truncation)]
     fn get_closest_centroid(rgb: &[Rgb<S, T>], centroids: &[Rgb<S, T>], indices: &mut Vec<u8>) {
+        indices.reserve(rgb.len());
         for color in rgb.iter() {
             let mut index = 0;
-            let mut diff;
             let mut min = f32::MAX;
             for (idx, cent) in centroids.iter().enumerate() {
-                diff = Self::difference(color, cent);
+                let diff = Self::difference(color, cent);
                 if diff < min {
                     min = diff;
                     index = idx;
@@ -114,15 +115,17 @@ where
         centroids: &mut [Rgb<S, T>],
         indices: &[u8],
     ) {
-        for (idx, cent) in centroids.iter_mut().enumerate() {
-            let mut temp = Rgb::<S, T>::new(T::zero(), T::zero(), T::zero());
-            let mut counter: u64 = 0;
-            for (&jdx, &color) in indices.iter().zip(buf) {
-                if jdx as usize == idx {
-                    temp += color;
-                    counter += 1;
-                }
+        let mut acc =
+            vec![(Rgb::<S, T>::new(T::zero(), T::zero(), T::zero()), 0u64); centroids.len()];
+
+        for (&jdx, &color) in indices.iter().zip(buf) {
+            if let Some((sum, count)) = acc.get_mut(jdx as usize) {
+                *sum += color;
+                *count += 1;
             }
+        }
+
+        for (cent, (temp, counter)) in centroids.iter_mut().zip(acc) {
             if counter != 0 {
                 *cent = temp / T::from_f64(counter as f64).unwrap();
             } else {
@@ -137,7 +140,7 @@ where
             temp += c0 - c1;
         }
 
-        ((temp.red).powi(2) + (temp.green).powi(2) + (temp.blue).powi(2))
+        (temp.red * temp.red + temp.green * temp.green + temp.blue * temp.blue)
             .to_f32()
             .unwrap_or(f32::MAX)
     }
@@ -155,7 +158,7 @@ where
     fn difference(c1: &Rgb<S, T>, c2: &Rgb<S, T>) -> f32 {
         let temp = *c1 - *c2;
 
-        ((temp.red).powi(2) + (temp.green).powi(2) + (temp.blue).powi(2))
+        (temp.red * temp.red + temp.green * temp.green + temp.blue * temp.blue)
             .to_f32()
             .unwrap_or(f32::MAX)
     }
@@ -197,43 +200,41 @@ where
         centers: &HamerlyCentroids<Self>,
         points: &mut [HamerlyPoint],
     ) {
+        let centroids = &centers.centroids;
+        let half_distances = &centers.half_distances;
+
         for (val, point) in buffer.iter().zip(points.iter_mut()) {
+            let pidx = point.index as usize;
             // Assign max of lower bound and half distance to z
-            let z = centers
-                .half_distances
-                .get(point.index as usize)
-                .unwrap()
-                .max(point.lower_bound);
+            let z = half_distances[pidx].max(point.lower_bound);
 
             if point.upper_bound <= z {
                 continue;
             }
 
             // Tighten upper bound
-            point.upper_bound =
-                Self::difference(val, centers.centroids.get(point.index as usize).unwrap()).sqrt();
+            point.upper_bound = Self::difference(val, &centroids[pidx]).sqrt();
 
             if point.upper_bound <= z {
                 continue;
             }
 
             // Find the two closest centers to current point and their distances
-            if centers.centroids.len() < 2 {
+            if centroids.len() < 2 {
                 continue;
             }
 
-            let mut min1 = Self::difference(val, centers.centroids.first().unwrap());
+            let mut min1 = Self::difference(val, &centroids[0]);
             let mut min2 = f32::MAX;
             let mut c1 = 0;
-            for j in 1..centers.centroids.len() {
-                let diff = Self::difference(val, centers.centroids.get(j).unwrap());
+
+            for (j, cent) in centroids.iter().enumerate().skip(1) {
+                let diff = Self::difference(val, cent);
                 if diff < min1 {
                     min2 = min1;
                     min1 = diff;
                     c1 = j;
-                    continue;
-                }
-                if diff < min2 {
+                } else if diff < min2 {
                     min2 = diff;
                 }
             }
@@ -253,29 +254,28 @@ where
         centers: &mut HamerlyCentroids<Self>,
         points: &[HamerlyPoint],
     ) {
-        for ((idx, cent), delta) in centers
+        let mut acc = vec![(Lab::<Wp, T>::default(), 0u64); centers.centroids.len()];
+
+        for (point, &color) in points.iter().zip(buf) {
+            if let Some((sum, count)) = acc.get_mut(point.index as usize) {
+                *sum += color;
+                *count += 1;
+            }
+        }
+
+        for ((cent, delta), (temp, counter)) in centers
             .centroids
             .iter_mut()
-            .enumerate()
             .zip(centers.deltas.iter_mut())
+            .zip(acc)
         {
-            let mut temp = Lab::<Wp, T>::default();
-            let mut counter: u64 = 0;
-            for (point, &color) in points.iter().zip(buf) {
-                if point.index as usize == idx {
-                    temp += color;
-                    counter += 1;
-                }
-            }
-            if counter != 0 {
-                let new_color = temp / T::from_f64(counter as f64).unwrap();
-                *delta = Self::difference(cent, &new_color).sqrt();
-                *cent = new_color;
+            let new_color = if counter != 0 {
+                temp / T::from_f64(counter as f64).unwrap()
             } else {
-                let new_color = Self::create_random(&mut rng);
-                *delta = Self::difference(cent, &new_color).sqrt();
-                *cent = new_color;
-            }
+                Self::create_random(&mut rng)
+            };
+            *delta = Self::difference(cent, &new_color).sqrt();
+            *cent = new_color;
         }
     }
 
@@ -330,43 +330,41 @@ where
         centers: &HamerlyCentroids<Self>,
         points: &mut [HamerlyPoint],
     ) {
+        let centroids = &centers.centroids;
+        let half_distances = &centers.half_distances;
+
         for (val, point) in buffer.iter().zip(points.iter_mut()) {
+            let pidx = point.index as usize;
             // Assign max of lower bound and half distance to z
-            let z = centers
-                .half_distances
-                .get(point.index as usize)
-                .unwrap()
-                .max(point.lower_bound);
+            let z = half_distances[pidx].max(point.lower_bound);
 
             if point.upper_bound <= z {
                 continue;
             }
 
             // Tighten upper bound
-            point.upper_bound =
-                Self::difference(val, centers.centroids.get(point.index as usize).unwrap()).sqrt();
+            point.upper_bound = Self::difference(val, &centroids[pidx]).sqrt();
 
             if point.upper_bound <= z {
                 continue;
             }
 
             // Find the two closest centers to current point and their distances
-            if centers.centroids.len() < 2 {
+            if centroids.len() < 2 {
                 continue;
             }
 
-            let mut min1 = Self::difference(val, centers.centroids.first().unwrap());
+            let mut min1 = Self::difference(val, &centroids[0]);
             let mut min2 = f32::MAX;
             let mut c1 = 0;
-            for j in 1..centers.centroids.len() {
-                let diff = Self::difference(val, centers.centroids.get(j).unwrap());
+
+            for (j, cent) in centroids.iter().enumerate().skip(1) {
+                let diff = Self::difference(val, cent);
                 if diff < min1 {
                     min2 = min1;
                     min1 = diff;
                     c1 = j;
-                    continue;
-                }
-                if diff < min2 {
+                } else if diff < min2 {
                     min2 = diff;
                 }
             }
@@ -386,29 +384,28 @@ where
         centers: &mut HamerlyCentroids<Self>,
         points: &[HamerlyPoint],
     ) {
-        for ((idx, cent), delta) in centers
+        let mut acc = vec![(Rgb::<S, T>::default(), 0u64); centers.centroids.len()];
+
+        for (point, &color) in points.iter().zip(buf) {
+            if let Some((sum, count)) = acc.get_mut(point.index as usize) {
+                *sum += color;
+                *count += 1;
+            }
+        }
+
+        for ((cent, delta), (temp, counter)) in centers
             .centroids
             .iter_mut()
-            .enumerate()
             .zip(centers.deltas.iter_mut())
+            .zip(acc)
         {
-            let mut temp = Rgb::<S, T>::default();
-            let mut counter: u64 = 0;
-            for (point, &color) in points.iter().zip(buf) {
-                if point.index as usize == idx {
-                    temp += color;
-                    counter += 1;
-                }
-            }
-            if counter != 0 {
-                let new_color = temp / T::from_f64(counter as f64).unwrap();
-                *delta = Self::difference(cent, &new_color).sqrt();
-                *cent = new_color;
+            let new_color = if counter != 0 {
+                temp / T::from_f64(counter as f64).unwrap()
             } else {
-                let new_color = Self::create_random(&mut rng);
-                *delta = Self::difference(cent, &new_color).sqrt();
-                *cent = new_color;
-            }
+                Self::create_random(&mut rng)
+            };
+            *delta = Self::difference(cent, &new_color).sqrt();
+            *cent = new_color;
         }
     }
 
